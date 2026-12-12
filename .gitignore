@@ -1,0 +1,5 @@
+/build/
+/.vs/
+*.log
+*.pdb
+INSTRUCTIONS.md

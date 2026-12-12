@@ -1,0 +1,13 @@
+{
+  "name": "first-person-lying-position",
+  "version-string": "0.1.0",
+  "description": "A plugin-free Fallout 4 F4SE plugin MVP",
+  "builtin-baseline": "db20020a4860fff83f4345c0f67f24eba553b7d7",
+  "dependencies": [
+    "boost-stl-interfaces",
+    "fmt",
+    "rsm-mmio",
+    "spdlog",
+    "zydis"
+  ]
+}
