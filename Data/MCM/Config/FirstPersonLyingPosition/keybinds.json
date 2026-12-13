@@ -1,0 +1,14 @@
+{
+  "modName": "FirstPersonLyingPosition",
+  "keybinds": [
+    {
+      "id": "ToggleLyingPosition",
+      "desc": "Toggle the first-person lying position",
+      "action": {
+        "type": "CallGlobalFunction",
+        "script": "FirstPersonLyingPosition",
+        "function": "Toggle"
+      }
+    }
+  ]
+}

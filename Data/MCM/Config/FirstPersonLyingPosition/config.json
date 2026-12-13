@@ -1,0 +1,24 @@
+{
+  "modName": "FirstPersonLyingPosition",
+  "displayName": "First Person Lying Position",
+  "minMcmVersion": 1,
+  "pluginRequirements": [
+    "FirstPersonLyingPosition.esp"
+  ],
+  "content": [
+    {
+      "type": "text",
+      "text": "Toggle the lying position in first-person view. The camera, weapon stability, and movement speed are restored when you leave it."
+    },
+    {
+      "type": "section",
+      "text": "Controls"
+    },
+    {
+      "type": "hotkey",
+      "id": "ToggleLyingPosition",
+      "text": "Toggle lying position",
+      "help": "Assign a key to enter or leave the lying position."
+    }
+  ]
+}

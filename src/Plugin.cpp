@@ -1,8 +1,11 @@
 #include "Plugin.h"
+#include "LyingPosition.h"
+#include "McmKeybindDefaults.h"
+#include "Version.h"
 
 namespace
 {
-	constexpr auto kSuccessMessage = "[First Person Lying Position] MVP loaded successfully.";
+	constexpr auto kSuccessMessage = "[First Person Lying Position] Plugin loaded successfully.";
 
 	bool InitializeLogger()
 	{
@@ -22,7 +25,18 @@ namespace
 
 	void F4SEAPI OnF4SEMessage(F4SE::MessagingInterface::Message* a_message)
 	{
-		if (!a_message || a_message->type != F4SE::MessagingInterface::kGameDataReady) {
+		if (!a_message) {
+			return;
+		}
+
+		if (a_message->type == F4SE::MessagingInterface::kPreLoadGame ||
+			a_message->type == F4SE::MessagingInterface::kPreSaveGame ||
+			a_message->type == F4SE::MessagingInterface::kNewGame) {
+			LyingPosition::Reset();
+			return;
+		}
+
+		if (a_message->type != F4SE::MessagingInterface::kGameDataReady) {
 			return;
 		}
 
@@ -47,6 +61,19 @@ bool Plugin::Initialize(const F4SE::LoadInterface* a_f4se)
 	}
 
 	F4SE::Init(a_f4se);
+	McmKeybindDefaults::EnsureDefaultLyingHotkey();
+
+	const auto* papyrus = F4SE::GetPapyrusInterface();
+	if (!papyrus || !papyrus->Register(LyingPosition::RegisterPapyrusFunctions)) {
+		F4SE::log::critical("Failed to register native Papyrus functions");
+		return false;
+	}
+
+	if (!LyingPosition::InstallHooks()) {
+		F4SE::log::critical("Failed to install camera hooks");
+		return false;
+	}
+
 	const auto* messaging = F4SE::GetMessagingInterface();
 	if (!messaging) {
 		F4SE::log::critical("F4SE messaging interface is unavailable");
@@ -59,7 +86,8 @@ bool Plugin::Initialize(const F4SE::LoadInterface* a_f4se)
 	}
 
 	F4SE::log::info(
-		"First Person Lying Position MVP loaded on runtime {}",
+		"First Person Lying Position v{} loaded on runtime {}",
+		PluginVersion::kString,
 		a_f4se->RuntimeVersion().string());
 	return true;
 }
