@@ -1,29 +1,37 @@
 #include "LyingPosition.h"
 
 #include <atomic>
+#include <cmath>
 #include <variant>
+#include <vector>
 
 namespace
 {
 	constexpr float kCrouchedCameraDrop = 42.0F;
 	constexpr float kAimStabilityBonus = 25.0F;
 	constexpr float kSpeedMultiplierPenalty = 60.0F;
+	constexpr char kViewmodelOffsetNodeName[] = "FLP_LyingPositionOffset";
 
 	using GetTranslationFn = void (*)(const RE::TESCameraState*, RE::NiPoint3&);
 	using BeginFn = void (*)(RE::TESCameraState*);
-	using UpdateDownwardPassFn = void (*)(RE::NiAVObject*, RE::NiUpdateData&, std::uint32_t);
 	using SetSneakingFn = bool (*)(RE::Actor*, bool);
 
 	GetTranslationFn g_originalGetTranslation{};
 	BeginFn g_originalThirdPersonBegin{};
-	UpdateDownwardPassFn g_originalUpdateDownwardPass{};
 	SetSneakingFn g_originalSetSneaking{};
 	std::atomic_bool g_isLying{ false };
 	bool g_wasSneakingOnActivation{};
-	RE::NiPointer<RE::NiNode> g_firstPersonModelRoot;
-	float g_firstPersonModelOriginalZ{};
-	float g_firstPersonModelShiftedZ{};
 	bool g_warnedMissingModelRoot{};
+	bool g_loggedModelOffset{};
+	RE::NiPointer<RE::NiNode> g_firstPersonModelRoot;
+	RE::NiPointer<RE::NiNode> g_viewmodelAnchor;
+	RE::NiPointer<RE::NiNode> g_viewmodelOffsetNode;
+
+	[[nodiscard]] std::vector<RE::NiPointer<RE::NiNode>>& GetPersistentInsertedNodes()
+	{
+		static auto* nodes = new std::vector<RE::NiPointer<RE::NiNode>>;
+		return *nodes;
+	}
 
 	[[nodiscard]] float GetActiveCameraDrop()
 	{
@@ -37,51 +45,187 @@ namespace
 		       camera->currentState->id.get() == RE::CameraStates::kFirstPerson;
 	}
 
-	void RestoreFirstPersonModelOffset()
+	[[nodiscard]] RE::NiNode* FindNode(RE::NiAVObject* a_root, const char* a_name)
 	{
-		if (g_firstPersonModelRoot) {
-			if (g_firstPersonModelRoot->local.translate.z == g_firstPersonModelShiftedZ) {
-				g_firstPersonModelRoot->local.translate.z = g_firstPersonModelOriginalZ;
-			}
-			g_firstPersonModelRoot.reset();
-		}
-		g_warnedMissingModelRoot = false;
+		auto* object = a_root ? a_root->GetObjectByName(RE::BSFixedString(a_name)) : nullptr;
+		return object ? object->IsNode() : nullptr;
 	}
 
-	[[nodiscard]] bool TrackFirstPersonModelRoot(RE::PlayerCharacter* a_player)
+	void ResetViewmodelOffset()
 	{
-		auto* bipedAnim = a_player->firstPersonBipedAnim.get();
-		auto* modelRoot = bipedAnim ? bipedAnim->root : nullptr;
-		if (!modelRoot) {
-			modelRoot = a_player->firstPerson3D.get();
+		if (!g_viewmodelOffsetNode) {
+			return;
 		}
-		if (!modelRoot) {
+
+		g_viewmodelOffsetNode->local.MakeIdentity();
+		if (g_firstPersonModelRoot) {
+			g_firstPersonModelRoot->UpdateWorldData(nullptr);
+		}
+		g_loggedModelOffset = false;
+	}
+
+	bool DetachViewmodelOffsetNode()
+	{
+		if (!g_viewmodelOffsetNode) {
+			return true;
+		}
+
+		g_viewmodelOffsetNode->local.MakeIdentity();
+		auto* anchor = g_viewmodelAnchor.get();
+		auto* parent = g_viewmodelOffsetNode->parent;
+		if (!anchor || !parent || anchor->parent != g_viewmodelOffsetNode.get()) {
 			return false;
 		}
 
-		if (g_firstPersonModelRoot.get() != modelRoot) {
-			RestoreFirstPersonModelOffset();
-			g_firstPersonModelRoot.reset(modelRoot);
-			g_firstPersonModelOriginalZ = modelRoot->local.translate.z;
-			g_firstPersonModelShiftedZ = g_firstPersonModelOriginalZ;
-		} else if (modelRoot->local.translate.z != g_firstPersonModelShiftedZ) {
-			g_firstPersonModelOriginalZ = modelRoot->local.translate.z;
+		RE::NiPointer<RE::NiAVObject> anchorRef;
+		g_viewmodelOffsetNode->DetachChild(anchor, anchorRef);
+		anchor->parent = nullptr;
+
+		RE::NiPointer<RE::NiAVObject> offsetNodeRef;
+		parent->DetachChild(g_viewmodelOffsetNode.get(), offsetNodeRef);
+		g_viewmodelOffsetNode->parent = nullptr;
+
+		parent->AttachChild(anchor, true);
+		anchor->parent = parent;
+		if (g_firstPersonModelRoot) {
+			g_firstPersonModelRoot->UpdateWorldData(nullptr);
 		}
 		return true;
 	}
 
-	void UpdateFirstPersonModel(RE::NiAVObject* a_object, RE::NiUpdateData& a_data, std::uint32_t a_flags)
+	[[nodiscard]] bool EnsureViewmodelOffsetNode(RE::PlayerCharacter* a_player)
 	{
-		if (g_isLying.load(std::memory_order_relaxed) &&
-			g_firstPersonModelRoot.get() == a_object) {
-			if (a_object->local.translate.z != g_firstPersonModelShiftedZ) {
-				g_firstPersonModelOriginalZ = a_object->local.translate.z;
-			}
-			g_firstPersonModelShiftedZ = g_firstPersonModelOriginalZ - GetActiveCameraDrop();
-			a_object->local.translate.z = g_firstPersonModelShiftedZ;
+		auto* rootObject = a_player ? a_player->Get3D(true) : nullptr;
+		auto* root = rootObject ? rootObject->IsNode() : nullptr;
+		if (!root) {
+			return false;
 		}
 
-		g_originalUpdateDownwardPass(a_object, a_data, a_flags);
+		if (g_firstPersonModelRoot.get() != root) {
+			if (g_viewmodelOffsetNode && !DetachViewmodelOffsetNode()) {
+				F4SE::log::error("Could not safely detach the old first-person viewmodel offset node");
+				return false;
+			}
+			g_viewmodelOffsetNode.reset();
+			g_viewmodelAnchor.reset();
+			g_firstPersonModelRoot.reset(root);
+			g_loggedModelOffset = false;
+		}
+
+		if (g_viewmodelOffsetNode &&
+			root->GetObjectByName(RE::BSFixedString(kViewmodelOffsetNodeName)) == g_viewmodelOffsetNode.get() &&
+			g_viewmodelAnchor &&
+			g_viewmodelAnchor->parent == g_viewmodelOffsetNode.get()) {
+			return true;
+		}
+
+		if (g_viewmodelOffsetNode) {
+			if (!DetachViewmodelOffsetNode()) {
+				F4SE::log::error("Could not safely replace the first-person viewmodel offset node");
+				return false;
+			}
+			g_viewmodelOffsetNode.reset();
+			g_viewmodelAnchor.reset();
+		}
+
+		auto* anchor = FindNode(root, "Chest");
+		if (!anchor) {
+			anchor = FindNode(root, "SPINE2");
+		}
+		if (!anchor || !anchor->parent) {
+			return false;
+		}
+
+		if (auto* existingObject = root->GetObjectByName(RE::BSFixedString(kViewmodelOffsetNodeName))) {
+			auto* existing = existingObject->IsNode();
+			if (existing && existing->GetObjectByName(anchor->name) == anchor &&
+				anchor->parent == existing) {
+				g_viewmodelAnchor.reset(anchor);
+				g_viewmodelOffsetNode.reset(existing);
+				return true;
+			}
+			F4SE::log::error("A first-person node named '{}' already exists in an incompatible position",
+				kViewmodelOffsetNodeName);
+			return false;
+		}
+
+		auto* parent = anchor->parent;
+		auto* inserted = new RE::NiNode(1);
+		inserted->name = RE::BSFixedString(kViewmodelOffsetNodeName);
+		inserted->local.MakeIdentity();
+		inserted->world = parent->world;
+		GetPersistentInsertedNodes().emplace_back(inserted);
+
+		RE::NiPointer<RE::NiAVObject> anchorRef;
+		parent->DetachChild(anchor, anchorRef);
+		anchor->parent = nullptr;
+
+		parent->AttachChild(inserted, true);
+		inserted->parent = parent;
+		inserted->AttachChild(anchor, true);
+
+		g_viewmodelAnchor.reset(anchor);
+		g_viewmodelOffsetNode.reset(inserted);
+		root->UpdateWorldData(nullptr);
+
+		F4SE::log::info("Inserted first-person viewmodel offset above '{}'", anchor->name.c_str());
+		return true;
+	}
+
+	[[nodiscard]] RE::NiPoint3 WorldVectorToParentLocal(
+		const RE::NiMatrix3& a_parentRotation, const RE::NiPoint3& a_worldVector, float a_parentScale)
+	{
+		return {
+			(a_parentRotation.entry[0].pt[0] * a_worldVector.x +
+			 a_parentRotation.entry[1].pt[0] * a_worldVector.y +
+			 a_parentRotation.entry[2].pt[0] * a_worldVector.z) /
+				a_parentScale,
+			(a_parentRotation.entry[0].pt[1] * a_worldVector.x +
+			 a_parentRotation.entry[1].pt[1] * a_worldVector.y +
+			 a_parentRotation.entry[2].pt[1] * a_worldVector.z) /
+				a_parentScale,
+			(a_parentRotation.entry[0].pt[2] * a_worldVector.x +
+			 a_parentRotation.entry[1].pt[2] * a_worldVector.y +
+			 a_parentRotation.entry[2].pt[2] * a_worldVector.z) /
+				a_parentScale
+		};
+	}
+
+	[[nodiscard]] bool ApplyViewmodelOffset(RE::PlayerCharacter* a_player, float a_cameraDrop)
+	{
+		if (!EnsureViewmodelOffsetNode(a_player) || !g_firstPersonModelRoot ||
+			!g_viewmodelOffsetNode || !g_viewmodelOffsetNode->parent) {
+			return false;
+		}
+
+		g_firstPersonModelRoot->UpdateWorldData(nullptr);
+		auto* parent = g_viewmodelOffsetNode->parent;
+		const float parentScale = parent->world.scale;
+		if (!std::isfinite(parentScale) || std::abs(parentScale) < 0.001F) {
+			F4SE::log::error("Could not apply viewmodel offset: invalid parent scale");
+			return false;
+		}
+
+		const RE::NiPoint3 worldOffset{ 0.0F, 0.0F, -a_cameraDrop };
+		const auto localOffset = WorldVectorToParentLocal(parent->world.rotate, worldOffset, parentScale);
+		if (!std::isfinite(localOffset.x) ||
+			!std::isfinite(localOffset.y) ||
+			!std::isfinite(localOffset.z)) {
+			F4SE::log::error("Could not apply viewmodel offset: transform produced a non-finite value");
+			return false;
+		}
+
+		g_viewmodelOffsetNode->local.MakeIdentity();
+		g_viewmodelOffsetNode->local.translate = localOffset;
+		g_firstPersonModelRoot->UpdateWorldData(nullptr);
+
+		if (!g_loggedModelOffset) {
+			F4SE::log::info(
+				"Applied first-person viewmodel offset: world Z={:.1f}, parent-local=({:.2f}, {:.2f}, {:.2f})",
+				worldOffset.z, localOffset.x, localOffset.y, localOffset.z);
+			g_loggedModelOffset = true;
+		}
+		return true;
 	}
 
 	void Deactivate();
@@ -105,7 +249,7 @@ namespace
 			return;
 		}
 
-		RestoreFirstPersonModelOffset();
+		ResetViewmodelOffset();
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		auto* actorValues = RE::ActorValue::GetSingleton();
 		if (player && actorValues && actorValues->aimStability && actorValues->speedMult) {
@@ -144,9 +288,9 @@ namespace
 		}
 
 		g_wasSneakingOnActivation = player->IsSneaking();
-		if (!TrackFirstPersonModelRoot(player)) {
-			RestoreFirstPersonModelOffset();
-			F4SE::log::error("Could not activate lying position: first-person model is unavailable");
+		if (!ApplyViewmodelOffset(player, GetActiveCameraDrop())) {
+			ResetViewmodelOffset();
+			F4SE::log::error("Could not activate lying position: first-person viewmodel is unavailable");
 			return;
 		}
 
@@ -170,15 +314,18 @@ namespace
 	void GetFirstPersonTranslation(const RE::TESCameraState* a_state, RE::NiPoint3& a_translation)
 	{
 		g_originalGetTranslation(a_state, a_translation);
-		if (g_isLying.load(std::memory_order_relaxed)) {
-			a_translation.z -= GetActiveCameraDrop();
-			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-				if (TrackFirstPersonModelRoot(player)) {
-					g_warnedMissingModelRoot = false;
-				} else if (!g_warnedMissingModelRoot) {
-					F4SE::log::error("First-person model became unavailable while lying position was active");
-					g_warnedMissingModelRoot = true;
-				}
+		if (!g_isLying.load(std::memory_order_relaxed)) {
+			return;
+		}
+
+		const auto cameraDrop = GetActiveCameraDrop();
+		a_translation.z -= cameraDrop;
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			if (ApplyViewmodelOffset(player, cameraDrop)) {
+				g_warnedMissingModelRoot = false;
+			} else if (!g_warnedMissingModelRoot) {
+				F4SE::log::error("First-person viewmodel became unavailable while lying position was active");
+				g_warnedMissingModelRoot = true;
 			}
 		}
 	}
@@ -214,15 +361,11 @@ bool LyingPosition::InstallHooks()
 	g_originalThirdPersonBegin = reinterpret_cast<BeginFn>(
 		thirdPersonVTable.write_vfunc(0x0A, BeginThirdPerson));
 
-	REL::Relocation<std::uintptr_t> niNodeVTable{ RE::VTABLE::NiNode[0] };
-	g_originalUpdateDownwardPass = reinterpret_cast<UpdateDownwardPassFn>(
-		niNodeVTable.write_vfunc(0x30, UpdateFirstPersonModel));
-
 	REL::Relocation<std::uintptr_t> playerVTable{ RE::VTABLE::PlayerCharacter[0] };
 	g_originalSetSneaking = reinterpret_cast<SetSneakingFn>(
 		playerVTable.write_vfunc(0x120, SetSneaking));
 
-	F4SE::log::info("First-person camera, model-transform, stance, and third-person hooks installed");
+	F4SE::log::info("First-person camera, viewmodel, stance, and third-person hooks installed");
 	return true;
 }
 

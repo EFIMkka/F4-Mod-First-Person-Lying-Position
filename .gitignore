@@ -1,4 +1,5 @@
 /build/
 /.vs/
+/examples/
 *.log
 *.pdb

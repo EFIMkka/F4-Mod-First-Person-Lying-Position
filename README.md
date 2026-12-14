@@ -1,4 +1,4 @@
-# First Person Lying Position — 0.3.1
+# First Person Lying Position — 0.3.3
 
 This mod adds a toggleable "lying down" (prone) mode to Fallout 4—no new animations required. In first-person view, the camera drops below the crouching position, weapon stability increases, and movement speed decreases, all without altering the field of view (FOV). The camera height remains consistent regardless of whether the player was standing or crouching when the mode was activated; the original stance is preserved, and the character's hands/arms shift along with the camera. The mode is disabled by pressing the key again, switching to third-person view, or changing your stance.
 

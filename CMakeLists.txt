@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.2)
 
-project(FirstPersonLyingPosition VERSION 0.3.1 LANGUAGES CXX)
+project(FirstPersonLyingPosition VERSION 0.3.3 LANGUAGES CXX)
 
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Version.h.in"
