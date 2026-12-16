@@ -172,25 +172,6 @@ namespace
 		return true;
 	}
 
-	[[nodiscard]] RE::NiPoint3 WorldVectorToParentLocal(
-		const RE::NiMatrix3& a_parentRotation, const RE::NiPoint3& a_worldVector, float a_parentScale)
-	{
-		return {
-			(a_parentRotation.entry[0].pt[0] * a_worldVector.x +
-			 a_parentRotation.entry[1].pt[0] * a_worldVector.y +
-			 a_parentRotation.entry[2].pt[0] * a_worldVector.z) /
-				a_parentScale,
-			(a_parentRotation.entry[0].pt[1] * a_worldVector.x +
-			 a_parentRotation.entry[1].pt[1] * a_worldVector.y +
-			 a_parentRotation.entry[2].pt[1] * a_worldVector.z) /
-				a_parentScale,
-			(a_parentRotation.entry[0].pt[2] * a_worldVector.x +
-			 a_parentRotation.entry[1].pt[2] * a_worldVector.y +
-			 a_parentRotation.entry[2].pt[2] * a_worldVector.z) /
-				a_parentScale
-		};
-	}
-
 	[[nodiscard]] bool ApplyViewmodelOffset(RE::PlayerCharacter* a_player, float a_cameraDrop)
 	{
 		if (!EnsureViewmodelOffsetNode(a_player) || !g_firstPersonModelRoot ||
@@ -201,13 +182,40 @@ namespace
 		g_firstPersonModelRoot->UpdateWorldData(nullptr);
 		auto* parent = g_viewmodelOffsetNode->parent;
 		const float parentScale = parent->world.scale;
-		if (!std::isfinite(parentScale) || std::abs(parentScale) < 0.001F) {
+		if (!std::isfinite(parentScale) || parentScale <= 0.0001F) {
 			F4SE::log::error("Could not apply viewmodel offset: invalid parent scale");
 			return false;
 		}
 
-		const RE::NiPoint3 worldOffset{ 0.0F, 0.0F, -a_cameraDrop };
-		const auto localOffset = WorldVectorToParentLocal(parent->world.rotate, worldOffset, parentScale);
+		auto* camera = g_firstPersonModelRoot->GetObjectByName(RE::BSFixedString("Camera"));
+		if (!camera) {
+			F4SE::log::error("Could not apply viewmodel offset: first-person camera node is unavailable");
+			return false;
+		}
+
+		const float cameraScale = camera->world.scale;
+		if (!std::isfinite(cameraScale) || cameraScale <= 0.0001F) {
+			F4SE::log::error("Could not apply viewmodel offset: invalid first-person camera scale");
+			return false;
+		}
+
+		const auto& cameraUp = camera->world.rotate.entry[1];
+		const float scaleRatio = cameraScale / parentScale;
+		// Project camera-up into the insertion parent's basis before applying the downward offset.
+		const RE::NiPoint3 localOffset{
+			-(parent->world.rotate.entry[0].pt[0] * cameraUp.pt[0] +
+			  parent->world.rotate.entry[0].pt[1] * cameraUp.pt[1] +
+			  parent->world.rotate.entry[0].pt[2] * cameraUp.pt[2]) *
+				scaleRatio * a_cameraDrop,
+			-(parent->world.rotate.entry[1].pt[0] * cameraUp.pt[0] +
+			  parent->world.rotate.entry[1].pt[1] * cameraUp.pt[1] +
+			  parent->world.rotate.entry[1].pt[2] * cameraUp.pt[2]) *
+				scaleRatio * a_cameraDrop,
+			-(parent->world.rotate.entry[2].pt[0] * cameraUp.pt[0] +
+			  parent->world.rotate.entry[2].pt[1] * cameraUp.pt[1] +
+			  parent->world.rotate.entry[2].pt[2] * cameraUp.pt[2]) *
+				scaleRatio * a_cameraDrop
+		};
 		if (!std::isfinite(localOffset.x) ||
 			!std::isfinite(localOffset.y) ||
 			!std::isfinite(localOffset.z)) {
@@ -221,8 +229,9 @@ namespace
 
 		if (!g_loggedModelOffset) {
 			F4SE::log::info(
-				"Applied first-person viewmodel offset: world Z={:.1f}, parent-local=({:.2f}, {:.2f}, {:.2f})",
-				worldOffset.z, localOffset.x, localOffset.y, localOffset.z);
+				"Applied camera-aligned first-person viewmodel offset: camera-up=({:.3f}, {:.3f}, {:.3f}), parent-local=({:.2f}, {:.2f}, {:.2f})",
+				cameraUp.pt[0], cameraUp.pt[1], cameraUp.pt[2],
+				localOffset.x, localOffset.y, localOffset.z);
 			g_loggedModelOffset = true;
 		}
 		return true;
